@@ -1,0 +1,932 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>WON OS v1.0 — Won J. You</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=VT323&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --green: #00FF00;
+      --amber: #FFB000;
+      --text: var(--green);
+      --bg: #000000;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+    }
+
+    body {
+      color: var(--text);
+      font-family: 'VT323', monospace;
+      font-size: clamp(15px, 2.2vw, 20px);
+      display: flex;
+      flex-direction: column;
+    }
+
+    #terminal {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100dvh;
+      padding: 12px 16px;
+    }
+
+    #output {
+      flex: 1;
+      overflow-y: auto;
+      overflow-x: hidden;
+      white-space: pre-wrap;
+      word-break: break-word;
+      line-height: 1.4;
+      padding-bottom: 8px;
+      scrollbar-width: thin;
+      scrollbar-color: var(--text) #000;
+    }
+
+    #output::-webkit-scrollbar {
+      width: 6px;
+    }
+    #output::-webkit-scrollbar-track {
+      background: #000;
+    }
+    #output::-webkit-scrollbar-thumb {
+      background: var(--text);
+    }
+
+    .output-line {
+      display: block;
+      min-height: 1.4em;
+    }
+
+    .output-line.dim {
+      opacity: 0.65;
+    }
+
+    .output-line.bright {
+      font-size: 1.05em;
+    }
+
+    .clickable {
+      cursor: pointer;
+    }
+
+    .clickable:hover {
+      background: var(--text);
+      color: #000;
+      text-shadow: none;
+    }
+
+    #input-line {
+      display: flex;
+      align-items: center;
+      margin-top: 4px;
+      flex-shrink: 0;
+      flex-wrap: nowrap;
+    }
+
+    #prompt {
+      color: var(--text);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    #typed-text {
+      white-space: pre;
+      min-width: 1px;
+    }
+
+    #cursor {
+      display: inline-block;
+      animation: blink 1s step-end infinite;
+      color: var(--text);
+      margin-left: 1px;
+    }
+
+    @keyframes blink {
+      50% { opacity: 0; }
+    }
+
+    /* Hidden real input for mobile keyboard capture */
+    #real-input {
+      position: absolute;
+      opacity: 0;
+      pointer-events: none;
+      width: 1px;
+      height: 1px;
+      top: 0;
+      left: 0;
+    }
+
+    /* CRT scanlines overlay */
+    #scanlines {
+      position: fixed;
+      inset: 0;
+      background: repeating-linear-gradient(
+        to bottom,
+        transparent 0px,
+        transparent 2px,
+        rgba(0, 0, 0, 0.18) 2px,
+        rgba(0, 0, 0, 0.18) 4px
+      );
+      pointer-events: none;
+      z-index: 9999;
+    }
+
+    /* Subtle flicker on the whole terminal */
+    @keyframes flicker {
+      0%   { opacity: 1; }
+      92%  { opacity: 1; }
+      93%  { opacity: 0.97; }
+      94%  { opacity: 1; }
+      97%  { opacity: 1; }
+      98%  { opacity: 0.96; }
+      100% { opacity: 1; }
+    }
+
+    #terminal {
+      animation: flicker 8s infinite;
+    }
+
+    /* Theme: amber */
+    body.amber {
+      --text: var(--amber);
+    }
+
+    /* Profile image */
+    .profile-img {
+      display: block;
+      width: 200px;
+      margin: 6px 0 6px 16px;
+      border: 1px solid var(--text);
+      border-radius: 300px;
+      overflow: hidden;
+      filter: grayscale(1) sepia(1) hue-rotate(85deg) saturate(4) brightness(0.72) contrast(1.3);
+    }
+
+    body.amber .profile-img {
+      filter: grayscale(1) sepia(1) hue-rotate(0deg) saturate(3) brightness(0.72) contrast(1.3);
+    }
+
+    /* Mobile adjustments */
+    @media (max-width: 600px) {
+      #terminal {
+        padding: 8px 10px;
+      }
+      body {
+        font-size: 15px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="terminal">
+    <div id="output"></div>
+    <div id="input-line">
+      <span id="prompt">C:\WONOS&gt; </span>
+      <span id="typed-text"></span>
+      <span id="cursor">█</span>
+    </div>
+  </div>
+  <div id="scanlines"></div>
+  <input id="real-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-hidden="true">
+
+  <script>
+    // ─── State ───────────────────────────────────────────────────────────────
+    let commandHistory = [];
+    let historyIndex   = -1;
+    let currentBuffer  = '';
+    let currentTheme   = 'green';
+    let isBooting      = true;
+    let typingLocked   = false;
+
+    // ─── DOM refs ────────────────────────────────────────────────────────────
+    const output     = document.getElementById('output');
+    const typedText  = document.getElementById('typed-text');
+    const realInput  = document.getElementById('real-input');
+
+    // ─── Utility: sleep ──────────────────────────────────────────────────────
+    function sleep(ms) {
+      return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    // ─── Utility: scroll to bottom ───────────────────────────────────────────
+    function scrollBottom() {
+      output.scrollTop = output.scrollHeight;
+    }
+
+    // ─── Append a static line to output ──────────────────────────────────────
+    function appendLine(text = '', classes = '') {
+      const span = document.createElement('span');
+      span.className = 'output-line' + (classes ? ' ' + classes : '');
+      span.innerHTML = text === '' ? '&nbsp;' : text;
+      output.appendChild(span);
+      scrollBottom();
+      return span;
+    }
+
+    // ─── Print a single line instantly ───────────────────────────────────────
+    function printLine(text = '', classes = '') {
+      appendLine(text, classes);
+    }
+
+    // ─── Print array of lines with per-line delay ─────────────────────────────
+    async function printLines(lines, delayMs = 60, classes = '') {
+      for (const line of lines) {
+        if (typeof line === 'object' && line !== null) {
+          appendLine(line.text, line.classes || classes);
+        } else {
+          appendLine(line, classes);
+        }
+        await sleep(delayMs);
+      }
+    }
+
+    // ─── Print text char by char into a span ─────────────────────────────────
+    async function printCharByChar(text, charDelayMs = 30, classes = '') {
+      const span = document.createElement('span');
+      span.className = 'output-line' + (classes ? ' ' + classes : '');
+      span.textContent = '';
+      output.appendChild(span);
+      for (const ch of text) {
+        span.textContent += ch;
+        scrollBottom();
+        await sleep(charDelayMs);
+      }
+      return span;
+    }
+
+    // ─── Echo user command to output ─────────────────────────────────────────
+    function echoCommand(cmd) {
+      printLine('C:\\WONOS&gt; ' + escapeHtml(cmd), 'dim');
+    }
+
+    // ─── Escape HTML ──────────────────────────────────────────────────────────
+    function escapeHtml(str) {
+      return str
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    // ─── Boot sequence ────────────────────────────────────────────────────────
+    async function boot() {
+      isBooting = true;
+      typingLocked = true;
+
+      const bootLines = [
+        { text: 'WON OS v1.0  [Copyright 1987-2026 Won J. You]', delay: 200 },
+        { text: ' ', delay: 80 },
+        { text: 'Initializing WONOS kernel...', delay: 160 },
+        { text: 'Loading experience.sys.............. OK', delay: 140 },
+        { text: 'Mounting mentorship.drive........... OK', delay: 140 },
+        { text: 'Loading ux-strategy.dll............. OK', delay: 140 },
+        { text: 'Calibrating design systems.......... OK', delay: 140 },
+        { text: 'Connecting to portfolio.net......... OK', delay: 160 },
+        { text: ' ', delay: 100 },
+        { text: 'Type HELP for available commands.', delay: 300 },
+        { text: ' ', delay: 80 },
+      ];
+
+      for (const item of bootLines) {
+        appendLine(item.text, 'dim');
+        await sleep(item.delay);
+      }
+
+      await showBanner();
+      await showMainMenu();
+
+      isBooting = false;
+      typingLocked = false;
+    }
+
+    // ─── ASCII name banner ────────────────────────────────────────────────────
+    async function showBanner() {
+      const ART = [
+        '  __        __  ___   _   _       _   __   ___   _   _ ',
+        '  \\ \\      / / / _ \\ | \\ | |      | |  \\ \\ / / / _ \\ | | | |',
+        '   \\ \\ /\\ / /| | | ||  \\| |   _  | |  \\ V / | | | || | | |',
+        '    \\ V  V / | |_| || |\\  |  | |_| |   | |  | |_| || |_| |',
+        '     \\_/\\_/   \\___/ |_| \\_|   \\___/    |_|  \\___/  \\___/ ',
+      ];
+      const BLOCK = '░▒▓█▓▒░';
+      const SYM   = '@#$%&*<>?/\\|~^!;:+-=[]{}';
+      const maxLen = Math.max(...ART.map(l => l.length));
+
+      function noisify(line, charSet) {
+        return line.split('').map(c =>
+          c === ' ' ? ' ' : charSet[Math.floor(Math.random() * charSet.length)]
+        ).join('');
+      }
+
+      // ── divider + blank ──
+      appendLine('================================================================================', 'bright');
+      appendLine('');
+
+      // ── create live spans for the 5 art lines ──
+      const spans = ART.map(() => {
+        const s = document.createElement('span');
+        s.className = 'output-line bright';
+        output.appendChild(s);
+        return s;
+      });
+      scrollBottom();
+
+      // ── phase 1: block-char static (░▒▓) ──
+      for (let f = 0; f < 10; f++) {
+        spans.forEach((s, i) => s.textContent = noisify(ART[i], BLOCK));
+        scrollBottom();
+        await sleep(45);
+      }
+
+      // ── phase 2: ASCII symbol noise ──
+      for (let f = 0; f < 8; f++) {
+        spans.forEach((s, i) => s.textContent = noisify(ART[i], SYM));
+        scrollBottom();
+        await sleep(35);
+      }
+
+      // ── phase 3: column-by-column resolve with scan cursor ──
+      for (let col = 0; col < maxLen; col += 2) {
+        spans.forEach((s, row) => {
+          const line = ART[row];
+          let out = '';
+          for (let c = 0; c < line.length; c++) {
+            if (line[c] === ' ') {
+              out += ' ';
+            } else if (c < col) {
+              out += line[c];                          // resolved
+            } else if (c === col) {
+              out += '█';                              // scan cursor
+            } else {
+              out += SYM[Math.floor(Math.random() * SYM.length)]; // noise
+            }
+          }
+          s.textContent = out;
+        });
+        scrollBottom();
+        await sleep(18);
+      }
+
+      // ── lock in final text ──
+      spans.forEach((s, i) => s.textContent = ART[i]);
+      await sleep(60);
+
+      appendLine('');
+      appendLine('================================================================================', 'bright');
+      appendLine('');
+    }
+
+    // ─── Scramble hover effect ────────────────────────────────────────────────
+    const SCRAMBLE_CHARS = '!@#$%^&*?/\\|[]{}+-=<>~;:';
+
+    function scrambleText(el) {
+      const finalText = el.dataset.original;
+      const totalFrames = 18;
+      let frame = 0;
+
+      if (el._scramble) clearInterval(el._scramble);
+
+      el._scramble = setInterval(() => {
+        const resolved = Math.floor((frame / totalFrames) * finalText.length);
+        let out = '';
+        for (let i = 0; i < finalText.length; i++) {
+          if (finalText[i] === ' ') {
+            out += ' ';
+          } else if (i < resolved) {
+            out += finalText[i];
+          } else {
+            out += SCRAMBLE_CHARS[Math.floor(Math.random() * SCRAMBLE_CHARS.length)];
+          }
+        }
+        el.textContent = out;
+        frame++;
+        if (frame > totalFrames) {
+          clearInterval(el._scramble);
+          el._scramble = null;
+          el.textContent = finalText;
+        }
+      }, 28);
+    }
+
+    function attachScramble(el) {
+      el.dataset.original = el.textContent;
+      el.addEventListener('mouseenter', () => scrambleText(el));
+      el.addEventListener('mouseleave', () => {
+        if (el._scramble) { clearInterval(el._scramble); el._scramble = null; }
+        el.textContent = el.dataset.original;
+      });
+    }
+
+    // ─── Main menu nav bar ────────────────────────────────────────────────────
+    async function showMainMenu() {
+      const menuLine = document.createElement('span');
+      menuLine.className = 'output-line';
+      menuLine.innerHTML =
+        '  <span class="clickable" onclick="runCmd(\'home\')">[H] Home</span>' +
+        '    <span class="clickable" onclick="runCmd(\'about\')">[A] About</span>' +
+        '    <span class="clickable" onclick="runCmd(\'experience\')">[E] Experience</span>' +
+        '    <span class="clickable" onclick="runCmd(\'contact\')">[C] Contact</span>';
+      output.appendChild(menuLine);
+      menuLine.querySelectorAll('.clickable').forEach(attachScramble);
+      appendLine('  Click a section or type a command and press ENTER.', 'dim');
+      appendLine('');
+      scrollBottom();
+      await sleep(60);
+    }
+
+    // ─── Section: HOME ───────────────────────────────────────────────────────
+    async function showHome() {
+      typingLocked = true;
+
+      await printCharByChar('> Loading home.sys...', 30, 'dim');
+      await sleep(120);
+      appendLine('');
+
+      const lines = [
+        { text: '  WON J. YOU', classes: 'bright' },
+        { text: '  Design Leader  |  UX Strategist  |  Educator', classes: '' },
+        { text: '', classes: '' },
+        { text: '  \u201cDesign is not about making things beautiful.', classes: '' },
+        { text: '   It is about making complex systems feel human.\u201d', classes: '' },
+        { text: '', classes: '' },
+        { text: '  \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500', classes: 'dim' },
+        { text: '', classes: '' },
+        { text: '  With over 20 years shaping digital products, I bring', classes: '' },
+        { text: '  strategic clarity and human-centered thinking to every', classes: '' },
+        { text: '  problem \u2014 from enterprise platforms to design education.', classes: '' },
+        { text: '', classes: '' },
+      ];
+
+      await printLines(lines, 55);
+      await showMainMenu();
+
+      typingLocked = false;
+    }
+
+    // ─── Section: ABOUT ──────────────────────────────────────────────────────
+    async function showAbout() {
+      typingLocked = true;
+
+      await printCharByChar('> Loading about.sys...', 30, 'dim');
+      await sleep(120);
+      appendLine('');
+
+      const lines = [
+        { text: '<img class="profile-img" src="profile-popout.jpg" alt="Won J. You">', classes: '' },
+        { text: '', classes: '' },
+        { text: '  BIOGRAPHY', classes: 'bright' },
+        { text: '  \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500', classes: 'dim' },
+        { text: '  Won J. You is a seasoned design leader with 20+ years', classes: '' },
+        { text: '  of experience building digital products and teams across', classes: '' },
+        { text: '  industries. His work spans UX strategy, product design,', classes: '' },
+        { text: '  design systems, and design education.', classes: '' },
+        { text: '', classes: '' },
+        { text: '  DESIGN PHILOSOPHY', classes: 'bright' },
+        { text: '  \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500', classes: 'dim' },
+        { text: '  Good design is invisible. Great design is felt.', classes: '' },
+        { text: '  I believe in building systems that scale with empathy \u2014', classes: '' },
+        { text: '  where every interaction is intentional.', classes: '' },
+        { text: '', classes: '' },
+        { text: '  MENTORSHIP & IMPACT', classes: 'bright' },
+        { text: '  \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500', classes: 'dim' },
+        { text: '  Former instructor and Curriculum Director at Designation', classes: '' },
+        { text: '  (now Flatiron School). Shaped the next generation of UX', classes: '' },
+        { text: '  practitioners through rigorous, human-centered curriculum.', classes: '' },
+        { text: '', classes: '' },
+      ];
+
+      await printLines(lines, 55);
+      await showMainMenu();
+
+      typingLocked = false;
+    }
+
+    // ─── Section: EXPERIENCE ─────────────────────────────────────────────────
+    async function showExperience() {
+      typingLocked = true;
+
+      await printCharByChar('> Loading experience.sys...', 30, 'dim');
+      await sleep(120);
+      appendLine('');
+
+      const lines = [
+        { text: '  NOTABLE CLIENTS', classes: 'bright' },
+        { text: '  \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500', classes: 'dim' },
+        { text: '  \u25ba Porsche         \u2014 Digital product strategy', classes: '' },
+        { text: '  \u25ba LA Times        \u2014 UX redesign & systems', classes: '' },
+        { text: '  \u25ba Intel           \u2014 Enterprise UX consulting', classes: '' },
+        { text: '  [+ many more across 20+ years]', classes: 'dim' },
+        { text: '', classes: '' },
+        { text: '  TEACHING & EDUCATION', classes: 'bright' },
+        { text: '  \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500', classes: 'dim' },
+        { text: '  \u25ba Curriculum Director \u2014 Designation / Flatiron School', classes: '' },
+        { text: '  \u25ba UX Instructor \u2014 Led cohorts, workshops, critiques', classes: '' },
+        { text: '  \u25ba Mentor \u2014 Ongoing 1:1 mentorship with emerging designers', classes: '' },
+        { text: '', classes: '' },
+        { text: '  AREAS OF EXPERTISE', classes: 'bright' },
+        { text: '  \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500', classes: 'dim' },
+        { text: '  \u25ba UX/UI Design        \u25ba Design Strategy', classes: '' },
+        { text: '  \u25ba Product Development  \u25ba Design Systems', classes: '' },
+        { text: '  \u25ba Design Education     \u25ba Team Leadership', classes: '' },
+        { text: '  \u25ba Mentorship           \u25ba Workshop Facilitation', classes: '' },
+        { text: '', classes: '' },
+      ];
+
+      await printLines(lines, 55);
+      await showMainMenu();
+
+      typingLocked = false;
+    }
+
+    // ─── Section: CONTACT ────────────────────────────────────────────────────
+    async function showContact() {
+      typingLocked = true;
+
+      await printCharByChar('> Loading contact.sys...', 30, 'dim');
+      await sleep(120);
+      appendLine('');
+
+      const lines = [
+        { text: '  ESTABLISH CONNECTION', classes: 'bright' },
+        { text: '  \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500', classes: 'dim' },
+        { text: '', classes: '' },
+        { text: '  LINKEDIN : linkedin.com/in/wonjyou', classes: '' },
+        { text: '  LOCATION : Atlanta, Georgia', classes: '' },
+        { text: '', classes: '' },
+        { text: '  \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500', classes: 'dim' },
+        { text: '  \u201cLet\u2019s build something that matters.\u201d', classes: '' },
+        { text: '', classes: '' },
+        { text: '  Ready to collaborate? Initiate contact via the', classes: '' },
+        { text: '  channels above. Response time: < 48 hours.', classes: '' },
+        { text: '', classes: '' },
+      ];
+
+      await printLines(lines, 55);
+      await showMainMenu();
+
+      typingLocked = false;
+    }
+
+    // ─── Section: HELP ───────────────────────────────────────────────────────
+    async function showHelp() {
+      typingLocked = true;
+
+      appendLine('');
+
+      const lines = [
+        { text: '  AVAILABLE COMMANDS', classes: 'bright' },
+        { text: '  \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500', classes: 'dim' },
+        { text: '  home  (h)        \u2014 Display home section', classes: '' },
+        { text: '  about  (a)       \u2014 Display about section', classes: '' },
+        { text: '  experience  (e)  \u2014 Display experience section', classes: '' },
+        { text: '  contact  (c)     \u2014 Display contact section', classes: '' },
+        { text: '  help  (?)        \u2014 Show this command list', classes: '' },
+        { text: '  clear  (cls)     \u2014 Clear the terminal', classes: '' },
+        { text: '  dir              \u2014 List available files', classes: '' },
+        { text: '  theme            \u2014 Toggle green / amber display', classes: '' },
+        { text: '  vision           \u2014 [CLASSIFIED]', classes: 'dim' },
+        { text: '  mentor           \u2014 [CLASSIFIED]', classes: 'dim' },
+        { text: '', classes: '' },
+      ];
+
+      await printLines(lines, 50);
+
+      typingLocked = false;
+    }
+
+    // ─── Section: DIR ────────────────────────────────────────────────────────
+    async function showDir() {
+      typingLocked = true;
+
+      appendLine('');
+      appendLine(' Volume in drive C is WONOS         Serial No. 1987-2024', 'dim');
+      appendLine(' Directory of C:\\WONOS', 'dim');
+      appendLine('');
+
+      const files = [
+        '  .                   &lt;DIR&gt;         02-28-2026',
+        '  ..                  &lt;DIR&gt;         02-28-2026',
+        '  HOME     SYS        4,096         02-28-2026',
+        '  ABOUT    SYS        8,192         02-28-2026',
+        '  EXPERIENCE SYS     16,384         02-28-2026',
+        '  CONTACT  SYS        2,048         02-28-2026',
+        '  VISION   DAT        1,024         [ENCRYPTED]',
+        '  MENTOR   DAT        3,072         [ENCRYPTED]',
+        '  THEME    EXE          512         02-28-2026',
+        '  PORTFOLIO NET      32,768         02-28-2026',
+        '',
+        '         10 file(s)     67,072 bytes',
+        '                    3,145,728 bytes free',
+        '',
+      ];
+
+      for (const line of files) {
+        appendLine(line, 'dim');
+        await sleep(40);
+      }
+
+      typingLocked = false;
+    }
+
+    // ─── Easter egg: VISION ──────────────────────────────────────────────────
+    async function showVision() {
+      typingLocked = true;
+
+      appendLine('');
+      await printCharByChar('> Decrypting vision.dat...', 30, 'dim');
+      await sleep(400);
+      appendLine('');
+
+      const lines = [
+        { text: '  \u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588', classes: 'dim' },
+        { text: '  DESIGN PHILOSOPHY // CLASSIFIED', classes: 'bright' },
+        { text: '  \u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588', classes: 'dim' },
+        { text: '', classes: '' },
+        { text: '  Design is not decoration.', classes: '' },
+        { text: '  It is the architecture of human understanding.', classes: '' },
+        { text: '', classes: '' },
+        { text: '  The best designers I know are part strategist,', classes: '' },
+        { text: '  part systems thinker, part poet.', classes: '' },
+        { text: '', classes: '' },
+        { text: '  They make the invisible visible \u2014', classes: '' },
+        { text: '  and the complex feel inevitable.', classes: '' },
+        { text: '', classes: '' },
+        { text: '  That is what I have spent 20 years learning to do.', classes: '' },
+        { text: '  That is what I teach others to do.', classes: '' },
+        { text: '', classes: '' },
+        { text: '                              \u2014 Won J. You', classes: 'dim' },
+        { text: '', classes: '' },
+      ];
+
+      await printLines(lines, 70);
+
+      typingLocked = false;
+    }
+
+    // ─── Easter egg: MENTOR ──────────────────────────────────────────────────
+    async function showMentor() {
+      typingLocked = true;
+
+      appendLine('');
+      await printCharByChar('> Decrypting mentor.dat...', 30, 'dim');
+      await sleep(400);
+      appendLine('');
+
+      const lines = [
+        { text: '  \u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588', classes: 'dim' },
+        { text: '  ON MENTORSHIP // CLASSIFIED', classes: 'bright' },
+        { text: '  \u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588', classes: 'dim' },
+        { text: '', classes: '' },
+        { text: '  Teaching design is not about transferring information.', classes: '' },
+        { text: '  It is about helping people see differently.', classes: '' },
+        { text: '', classes: '' },
+        { text: '  I have watched hundreds of students walk into a room', classes: '' },
+        { text: '  unsure of themselves \u2014 and walk out as practitioners', classes: '' },
+        { text: '  who trust their instincts and defend their thinking.', classes: '' },
+        { text: '', classes: '' },
+        { text: '  That transformation is the work I am most proud of.', classes: '' },
+        { text: '', classes: '' },
+        { text: '                              \u2014 Won J. You', classes: 'dim' },
+        { text: '', classes: '' },
+      ];
+
+      await printLines(lines, 70);
+
+      typingLocked = false;
+    }
+
+    // ─── Toggle theme ────────────────────────────────────────────────────────
+    function toggleTheme() {
+      if (currentTheme === 'green') {
+        currentTheme = 'amber';
+        document.body.classList.add('amber');
+        appendLine('');
+        appendLine('  Display mode: AMBER phosphor', 'dim');
+        appendLine('');
+      } else {
+        currentTheme = 'green';
+        document.body.classList.remove('amber');
+        appendLine('');
+        appendLine('  Display mode: GREEN phosphor', 'dim');
+        appendLine('');
+      }
+    }
+
+    // ─── Clear screen ────────────────────────────────────────────────────────
+    function clearScreen() {
+      output.innerHTML = '';
+    }
+
+    // ─── Execute command ──────────────────────────────────────────────────────
+    async function executeCommand(raw) {
+      const cmd = raw.trim().toLowerCase();
+      if (!cmd) return;
+
+      echoCommand(raw.trim());
+      appendLine('');
+
+      switch (cmd) {
+        case 'home':
+        case 'h':
+          await showHome();
+          break;
+        case 'about':
+        case 'a':
+          await showAbout();
+          break;
+        case 'experience':
+        case 'e':
+          await showExperience();
+          break;
+        case 'contact':
+        case 'c':
+          await showContact();
+          break;
+        case 'help':
+        case '?':
+          await showHelp();
+          break;
+        case 'clear':
+        case 'cls':
+          clearScreen();
+          break;
+        case 'dir':
+          await showDir();
+          break;
+        case 'vision':
+          await showVision();
+          break;
+        case 'mentor':
+          await showMentor();
+          break;
+        case 'theme':
+          toggleTheme();
+          break;
+        default:
+          appendLine('  \'' + escapeHtml(raw.trim()) + '\' is not recognized as an internal or external command.', 'dim');
+          appendLine('  Type HELP for a list of available commands.', 'dim');
+          appendLine('');
+          break;
+      }
+    }
+
+    // ─── Public runCmd for click handlers ────────────────────────────────────
+    async function runCmd(cmd) {
+      if (typingLocked) return;
+      typingLocked = true;
+      updateDisplay('');
+      await executeCommand(cmd);
+      typingLocked = false;
+    }
+
+    // ─── Update visible typed text ────────────────────────────────────────────
+    function updateDisplay(text) {
+      typedText.textContent = text;
+    }
+
+    // ─── Input handling ───────────────────────────────────────────────────────
+    document.addEventListener('keydown', async (e) => {
+      if (isBooting) return;
+
+      // Redirect focus to real input on mobile on keydown (desktop handled separately)
+      if (typingLocked) return;
+
+      const key = e.key;
+
+      if (key === 'Enter') {
+        e.preventDefault();
+        const cmd = typedText.textContent;
+        if (cmd.trim()) {
+          commandHistory.unshift(cmd);
+          if (commandHistory.length > 50) commandHistory.pop();
+        }
+        historyIndex = -1;
+        currentBuffer = '';
+        updateDisplay('');
+        typingLocked = true;
+        await executeCommand(cmd);
+        typingLocked = false;
+        return;
+      }
+
+      if (key === 'Backspace') {
+        e.preventDefault();
+        const cur = typedText.textContent;
+        updateDisplay(cur.slice(0, -1));
+        return;
+      }
+
+      if (key === 'ArrowUp') {
+        e.preventDefault();
+        if (commandHistory.length === 0) return;
+        if (historyIndex === -1) currentBuffer = typedText.textContent;
+        historyIndex = Math.min(historyIndex + 1, commandHistory.length - 1);
+        updateDisplay(commandHistory[historyIndex]);
+        return;
+      }
+
+      if (key === 'ArrowDown') {
+        e.preventDefault();
+        if (historyIndex === -1) return;
+        historyIndex--;
+        if (historyIndex === -1) {
+          updateDisplay(currentBuffer);
+        } else {
+          updateDisplay(commandHistory[historyIndex]);
+        }
+        return;
+      }
+
+      // Printable characters
+      if (key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        updateDisplay(typedText.textContent + key);
+      }
+    });
+
+    // ─── Mobile input via hidden real-input ──────────────────────────────────
+    // Tap anywhere on terminal to focus hidden input
+    document.getElementById('terminal').addEventListener('click', (e) => {
+      if (!e.target.classList.contains('clickable')) {
+        realInput.focus();
+      }
+    });
+
+    realInput.addEventListener('input', () => {
+      if (typingLocked || isBooting) {
+        realInput.value = '';
+        return;
+      }
+      const val = realInput.value;
+      updateDisplay(typedText.textContent + val);
+      realInput.value = '';
+    });
+
+    realInput.addEventListener('keydown', async (e) => {
+      if (isBooting || typingLocked) return;
+
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const cmd = typedText.textContent;
+        if (cmd.trim()) {
+          commandHistory.unshift(cmd);
+          if (commandHistory.length > 50) commandHistory.pop();
+        }
+        historyIndex = -1;
+        currentBuffer = '';
+        updateDisplay('');
+        realInput.value = '';
+        typingLocked = true;
+        await executeCommand(cmd);
+        typingLocked = false;
+        return;
+      }
+
+      if (e.key === 'Backspace') {
+        e.preventDefault();
+        const cur = typedText.textContent;
+        if (cur.length > 0) {
+          updateDisplay(cur.slice(0, -1));
+          realInput.value = '';
+        }
+        return;
+      }
+
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (commandHistory.length === 0) return;
+        if (historyIndex === -1) currentBuffer = typedText.textContent;
+        historyIndex = Math.min(historyIndex + 1, commandHistory.length - 1);
+        updateDisplay(commandHistory[historyIndex]);
+        realInput.value = '';
+        return;
+      }
+
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (historyIndex === -1) return;
+        historyIndex--;
+        updateDisplay(historyIndex === -1 ? currentBuffer : commandHistory[historyIndex]);
+        realInput.value = '';
+        return;
+      }
+    });
+
+    // ─── Boot on load ────────────────────────────────────────────────────────
+    window.addEventListener('load', boot);
+  </script>
+</body>
+</html>
