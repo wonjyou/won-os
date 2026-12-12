@@ -1,10 +1,14 @@
 # WON OS v1.0
 
+**Live site: [wonjyou.github.io/won-os](https://wonjyou.github.io/won-os/)**
+
 A single-file interactive portfolio for **Won J. You** built as a retro MS-DOS terminal experience. No frameworks. Pure HTML, CSS, and JavaScript.
 
 ---
 
 ## Preview
+
+[![WON OS after its boot sequence, showing the ASCII name banner and section menu in green phosphor](docs/screenshot.png)](https://wonjyou.github.io/won-os/)
 
 Boot into a simulated DOS environment, navigate sections with keyboard commands or mouse clicks, and discover easter eggs hidden in the filesystem.
 
@@ -28,7 +32,7 @@ Boot into a simulated DOS environment, navigate sections with keyboard commands 
 
 ## Usage
 
-Open `index.html` directly in any modern browser. No build step, no dependencies, no server required.
+Try it online at https://wonjyou.github.io/won-os/ (GitHub Pages, served from `main`), or open `index.html` directly in any modern browser. No build step, no dependencies, no server required.
 
 ```
 open index.html
